@@ -2,12 +2,14 @@
    Strategy: network-first for the page so updates appear immediately when online;
    cache-first for static assets (icons, manifest); cached copy is the offline fallback.
    Bump VERSION on every deploy so returning visitors get the new files. */
-const VERSION = "v6";
+const VERSION = "v7";
 const CACHE = "watchbox-" + VERSION;
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
+  "./firebase-config.js",
+  "./sync.js",
   "./icon-192.png",
   "./icon-512.png",
   "./icon-512-maskable.png"

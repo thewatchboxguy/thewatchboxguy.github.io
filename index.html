@@ -134,6 +134,15 @@ body{
 .menu-item{display:flex;align-items:center;gap:12px;width:100%;border:0;background:none;text-align:left;cursor:pointer;font-family:var(--f-ui);font-size:.95rem;color:var(--fg);padding:13px 12px;border-radius:12px;text-decoration:none}
 .menu-item:hover{background:var(--surface-2)}
 .menu-item .g{font-size:1.1rem;width:24px;text-align:center}
+.sync-row{display:flex;align-items:center;gap:9px;padding:11px 12px 4px;font-size:.84rem;color:var(--muted)}
+.sync-dot{width:9px;height:9px;border-radius:50%;flex:none}
+.sync-status{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.auth-g{width:100%;justify-content:center;gap:9px;margin-bottom:12px}
+.auth-or{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:.78rem;margin:4px 0 14px}
+.auth-or::before,.auth-or::after{content:"";flex:1;height:1px;background:var(--line)}
+.auth-block{width:100%;justify-content:center;margin-top:14px}
+.auth-two{display:flex;gap:8px;margin-top:10px}
+.auth-two .btn{flex:1;justify-content:center}
 /* notes on the detail view */
 .detail-notes{margin:16px 0 0;white-space:pre-wrap;font-size:.92rem;line-height:1.55;color:var(--fg)}
 .detail-notes .dn-label{display:block;font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-bottom:5px}
@@ -313,7 +322,7 @@ dl.specs dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;font-siz
     </div>
   </section>
   <footer class="site-foot">
-    <p class="privacy">Your watches are saved on this device only — no account, no sign-in, and your collection is never uploaded or shared.</p>
+    <p class="privacy">Private by default — your watches are saved on this device, with no account needed. Sign in only if you want them to sync across your own devices.</p>
     <p class="foot-links">
       <a href="https://tally.so/r/1WdogL" target="_blank" rel="noopener">💡 Suggest a feature or report a bug</a>
       <a href="https://ko-fi.com/thewatchboxguy" target="_blank" rel="noopener">☕ Enjoying the app? Buy me a coffee</a>
@@ -332,6 +341,7 @@ dl.specs dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;font-siz
   <div class="more-overlay" id="moreOverlay">
     <div class="more-sheet" role="dialog" aria-modal="true" aria-label="More">
       <div class="more-head"><h3>More</h3><button class="x" id="moreClose" aria-label="Close">×</button></div>
+      <div id="syncBox" hidden></div>
       <a class="menu-item" href="https://thewatchboxguy.github.io/guide.html" target="_blank" rel="noopener"><span class="g">❔</span> Quick Start guide</a>
       <button class="menu-item" id="backupBtn"><span class="g">⇩</span> Backup your collection</button>
       <button class="menu-item" id="restoreBtn"><span class="g">⇧</span> Restore from a backup</button>
@@ -584,7 +594,7 @@ function openDetail(id){
     $("#delYes").onclick=async()=>{
       const prev=watches.slice();
       watches=watches.filter(x=>x.id!==id);
-      try{await Store.del(id);render();closeSheet();}
+      try{await Store.del(id);render();closeSheet();notifyChanged();}
       catch(e){watches=prev;$("#delZone").innerHTML='<div class="confirm-del">Couldn\'t delete just now — please try again.</div>';}
     };
   };
@@ -776,7 +786,7 @@ async function saveWatch(purchased){
   try{
     const ok=await Store.put(rec);
     if(!ok)throw new Error("ls-full");
-    closeSheet(); render();
+    closeSheet(); render(); notifyChanged();
   }catch(e){
     watches=prevArr;
     const full=(e&&e.name==="QuotaExceededError")||(e&&e.message==="ls-full");
@@ -827,7 +837,7 @@ async function doRestore(list,mode){
     list.forEach((w,i)=>{ if(!w.id)w.id=uid(); if(typeof w.order!=="number")w.order=i; });
     watches=list.slice();
     const ok=await Store.replaceAll(watches);
-    await ensureOrder(); render();
+    await ensureOrder(); render(); notifyChanged();
     return {ok,count:watches.length};
   }
   const byId=new Map(watches.map(w=>[w.id,w]));
@@ -846,7 +856,7 @@ async function doRestore(list,mode){
     }
   });
   const ok=await Store.bulkPut(changed);
-  await ensureOrder(); render();
+  await ensureOrder(); render(); notifyChanged();
   return {ok,added,updated,count:watches.length};
 }
 
@@ -894,8 +904,42 @@ function openSheet(title,body){
   o.querySelector(".x").onclick=closeSheet;
   o.addEventListener("mousedown",e=>{if(e.target===o)closeSheet();});
 }
-function closeSheet(){const o=$("#overlay");if(o)o.remove();if(lastFocus&&lastFocus.focus){try{lastFocus.focus();}catch(e){}}lastFocus=null;}
+function closeSheet(){const o=$("#overlay");if(o)o.remove();if(lastFocus&&lastFocus.focus){try{lastFocus.focus();}catch(e){}}lastFocus=null;if(window.onSheetClosed)window.onSheetClosed();if(pendingRender){pendingRender=false;render();}}
 document.addEventListener("keydown",e=>{if(e.key==="Escape")closeSheet();});
+
+/* ---------- optional cloud sync (powered by sync.js + firebase-config.js) ----------
+   The app stays fully local and private unless firebase-config.js names a project.
+   window.App is the bridge sync.js reads/writes; it never calls notifyChanged(), so
+   applying a cloud update can't loop back into another push. */
+let SYNC={enabled:false,user:null,state:""};
+let pendingRender=false;
+const sheetIsOpen=()=>!!$("#overlay");
+function safeRender(){ if(sheetIsOpen())pendingRender=true; else render(); }
+function notifyChanged(){ if(window.onDataSaved)window.onDataSaved(); }
+const SYNC_LABEL={connecting:"Connecting…",saving:"Saving…",synced:"Synced",offline:"Offline — will sync later"};
+function renderSync(){
+  const box=$("#syncBox"); if(!box)return;
+  if(!SYNC.enabled){ box.hidden=true; box.innerHTML=""; return; }
+  box.hidden=false;
+  if(SYNC.user){
+    const dot=SYNC.state==="synced"?"var(--good)":(SYNC.state==="offline"?"var(--muted)":"var(--accent)");
+    box.innerHTML=`<div class="sync-row"><span class="sync-dot" style="background:${dot}"></span><span class="sync-status">${esc(SYNC_LABEL[SYNC.state]||"Signed in")} · ${esc(SYNC.user)}</span></div><button class="menu-item" id="syncOut"><span class="g">⇥</span> Sign out</button>`;
+    const so=$("#syncOut"); if(so)so.onclick=()=>{ if(window.Sync&&confirm("Sign out? Your watches stay in your account, and this device stops syncing until you sign in again."))window.Sync.signOut(); };
+  }else{
+    box.innerHTML=`<button class="menu-item" id="syncIn"><span class="g">☁</span> Sign in to sync across devices</button>`;
+    const si=$("#syncIn"); if(si)si.onclick=()=>{ if(window.Sync)window.Sync.openSignIn(); };
+  }
+}
+window.App={
+  get:()=>({watches:sortedWatches()}),
+  set(data){ watches=Array.isArray(data&&data.watches)?data.watches:[]; try{Store.replaceAll(watches);}catch(e){} safeRender(); },
+  setSync(s){ SYNC=Object.assign({},SYNC,s); renderSync(); },
+  isEmpty:()=>watches.length===0,
+  sheetOpen:()=>sheetIsOpen(),
+  toast:(m)=>showBanner(m),
+  showSheet:(title,body)=>openSheet(title,body),
+  closeSheet:()=>closeSheet()
+};
 
 /* ---------- events ---------- */
 grid.addEventListener("click",e=>{
@@ -946,7 +990,7 @@ async function reorder(fromId,toId,after){
   else{toIdx=list.findIndex(w=>w.id===toId);if(toIdx<0)toIdx=list.length;else if(after)toIdx+=1;}
   list.splice(toIdx,0,moved);
   list.forEach((w,i)=>{w.order=i;});
-  try{await Store.bulkPut(list);render();}
+  try{await Store.bulkPut(list);render();notifyChanged();}
   catch(e){showBanner("Couldn't save the new order — please try again.");render();}
 }
 
@@ -984,6 +1028,8 @@ if("serviceWorker" in navigator && location.protocol.indexOf("http")===0){
   addEventListener("load",function(){navigator.serviceWorker.register("sw.js").catch(function(){});});
 }
 </script>
+<script src="firebase-config.js"></script>
+<script src="sync.js"></script>
 <script data-goatcounter="https://gman99.goatcounter.com/count" async src="//gc.zgo.at/count.js"></script>
 </body>
 </html>
